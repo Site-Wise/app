@@ -75,6 +75,8 @@ export const useSubscriptionStore = defineStore('subscription', () => {
 
   // Request deduplication: prevent multiple simultaneous loadSubscription calls
   let loadSubscriptionPromise: Promise<void> | null = null
+  // Race guard: only the latest load may update state
+  let latestLoadId = 0
 
   // Computed properties
   const currentPlan = computed(() => {
@@ -206,9 +208,7 @@ export const useSubscriptionStore = defineStore('subscription', () => {
     const targetSiteId = siteId || getCurrentSiteId()
     
     if (!targetSiteId) {
-      currentSubscription.value = null
-      currentUsage.value = null
-      error.value = null
+      clearSubscriptionData()
       return
     }
 
@@ -217,19 +217,27 @@ export const useSubscriptionStore = defineStore('subscription', () => {
       return loadSubscriptionPromise
     }
 
+    // Never show or act on another site's subscription while this one loads (or if it fails)
+    if (currentSiteId.value !== targetSiteId) {
+      clearSubscriptionData()
+      currentSiteId.value = targetSiteId
+    }
+
     // Create and store the promise for this request
-    loadSubscriptionPromise = loadSubscriptionInternal(targetSiteId)
-    currentSiteId.value = targetSiteId
+    const promise = loadSubscriptionInternal(targetSiteId, ++latestLoadId)
+    loadSubscriptionPromise = promise
     
     try {
-      await loadSubscriptionPromise
+      await promise
     } finally {
-      // Clear the promise when done (success or failure)
-      loadSubscriptionPromise = null
+      // Clear the promise when done, unless a newer load has replaced it
+      if (loadSubscriptionPromise === promise) {
+        loadSubscriptionPromise = null
+      }
     }
   }
 
-  async function loadSubscriptionInternal(siteId: string) {
+  async function loadSubscriptionInternal(siteId: string, loadId: number) {
     try {
       isLoading.value = true
       error.value = null
@@ -240,6 +248,7 @@ export const useSubscriptionStore = defineStore('subscription', () => {
         { expand: 'subscription_plan,site' }
       )
 
+      if (loadId !== latestLoadId) return
       currentSubscription.value = subscription as unknown as SiteSubscription
 
       // Calculate current billing period
@@ -252,17 +261,22 @@ export const useSubscriptionStore = defineStore('subscription', () => {
         const usage = await pb.collection('subscription_usage').getFirstListItem(
           `site="${siteId}" && period_start="${periodStart.toISOString()}" && period_end="${periodEnd.toISOString()}"`
         )
+        if (loadId !== latestLoadId) return
         currentUsage.value = usage as unknown as SubscriptionUsage
       } catch {
+        if (loadId !== latestLoadId) return
         // Usage record will be created by PocketBase hooks when needed
         currentUsage.value = null
       }
 
     } catch (err) {
+      if (loadId !== latestLoadId) return
       error.value = err instanceof Error ? err.message : 'Failed to load subscription'
       console.error('Error loading subscription:', err)
     } finally {
-      isLoading.value = false
+      if (loadId === latestLoadId) {
+        isLoading.value = false
+      }
     }
   }
 
@@ -362,9 +376,13 @@ export const useSubscriptionStore = defineStore('subscription', () => {
   }
 
   function clearSubscriptionData() {
+    // Discard any in-flight load so it can't restore the cleared data
+    latestLoadId++
+    loadSubscriptionPromise = null
     currentSubscription.value = null
     currentUsage.value = null
     error.value = null
+    isLoading.value = false
     currentSiteId.value = null
   }
 

@@ -1,3 +1,4 @@
+import { shallowRef } from 'vue';
 import PocketBase, { type RecordModel } from 'pocketbase';
 import { batchCreate, batchUpdate, batchDelete } from './pocketbaseBatch';
 
@@ -488,18 +489,19 @@ export interface AnalyticsResult {
 }
 
 // Site context management
-let currentSiteId: string | null = null;
+// Reactive so watchers on getCurrentSiteId() (e.g. useSubscription) see site changes
+const currentSiteId = shallowRef<string | null>(null);
 let currentUserRole: 'owner' | 'supervisor' | 'accountant' | null = null;
 
 export const getCurrentSiteId = (): string | null => {
-  if (!currentSiteId) {
-    currentSiteId = localStorage.getItem('currentSiteId');
+  if (!currentSiteId.value) {
+    currentSiteId.value = localStorage.getItem('currentSiteId');
   }
-  return currentSiteId;
+  return currentSiteId.value;
 };
 
 export const setCurrentSiteId = (siteId: string | null) => {
-  currentSiteId = siteId;
+  currentSiteId.value = siteId;
   if (siteId) {
     localStorage.setItem('currentSiteId', siteId);
   } else {
@@ -905,25 +907,7 @@ export class SiteService {
       assigned_by: currentUser.id
     });
 
-    // Update user's sites array
-    const userRecord = await pb.collection('users').getOne(userId);
-    const currentSites = userRecord.sites || [];
-
-    if (!currentSites.includes(siteId)) {
-      await pb.collection('users').update(userId, {
-        sites: [...currentSites, siteId]
-      });
-    }
-
-    // Update site's users array
-    const siteRecord = await pb.collection('sites').getOne(siteId);
-    const currentUsers = siteRecord.users || [];
-
-    if (!currentUsers.includes(userId)) {
-      await pb.collection('sites').update(siteId, {
-        users: [...currentUsers, userId]
-      });
-    }
+    await this.syncLegacyMembership(userId, siteId, true);
   }
 
   async removeUserFromSite(userId: string, siteId: string): Promise<void> {
@@ -945,21 +929,31 @@ export class SiteService {
       await siteUserService.deactivateRole(siteUser.id);
     }
 
-    // Update user's sites array
-    const userRecord = await pb.collection('users').getOne(userId);
-    const currentSites = userRecord.sites || [];
+    await this.syncLegacyMembership(userId, siteId, false);
+  }
 
-    await pb.collection('users').update(userId, {
-      sites: currentSites.filter((id: string) => id !== siteId)
-    });
+  /**
+   * Keep the legacy `users.sites` / `sites.users` arrays in step with site_users.
+   * site_users is the source of truth and users may not be able to read or edit
+   * each other's records, so a failure here must not fail the membership change.
+   */
+  private async syncLegacyMembership(userId: string, siteId: string, isMember: boolean): Promise<void> {
+    const withMembership = (ids: string[], id: string) =>
+      isMember ? [...new Set([...ids, id])] : ids.filter(existing => existing !== id);
 
-    // Update site's users array
-    const siteRecord = await pb.collection('sites').getOne(siteId);
-    const currentUsers = siteRecord.users || [];
+    try {
+      const userRecord = await pb.collection('users').getOne(userId);
+      await pb.collection('users').update(userId, {
+        sites: withMembership(userRecord.sites || [], siteId)
+      });
 
-    await pb.collection('sites').update(siteId, {
-      users: currentUsers.filter((id: string) => id !== userId)
-    });
+      const siteRecord = await pb.collection('sites').getOne(siteId);
+      await pb.collection('sites').update(siteId, {
+        users: withMembership(siteRecord.users || [], userId)
+      });
+    } catch (error) {
+      console.warn('Could not sync legacy site membership lists:', error);
+    }
   }
 
   async changeUserRole(userId: string, siteId: string, newRole: 'owner' | 'supervisor' | 'accountant'): Promise<void> {
@@ -1006,7 +1000,12 @@ export class SiteService {
     });
 
     // Update all site_users records - set is_active to false and add disowned_at
-    for (const siteUser of siteUsers) {
+    // The current user goes last: deactivating them ends their right to update the others
+    const orderedSiteUsers = [
+      ...siteUsers.filter(siteUser => siteUser.user !== currentUser.id),
+      ...siteUsers.filter(siteUser => siteUser.user === currentUser.id)
+    ];
+    for (const siteUser of orderedSiteUsers) {
       await pb.collection('site_users').update(siteUser.id, {
         is_active: false,
         disowned_at: disownedAt
@@ -2034,8 +2033,8 @@ export class PaymentService {
       console.error('Payment creation failed, cleaning up:', error);
       
       try {
-        // Delete any credit note usage records that were created
-        await creditNoteUsageService.deleteByPayment(record.id);
+        // Undo any credit note usage and make the credit notes spendable again
+        await this.releaseCreditNotes(record.id);
         
         // Delete any payment allocation records that were created
         await paymentAllocationService.deleteByPayment(record.id);
@@ -2283,6 +2282,21 @@ export class PaymentService {
     return createdAllocationIds;
   }
 
+  /**
+   * Delete a payment's credit note usage records, then reactivate the credit
+   * notes they had used up. Balances are derived from usage records, so the
+   * status must be updated after the records are gone.
+   */
+  private async releaseCreditNotes(paymentId: string): Promise<void> {
+    const usages = await creditNoteUsageService.getByPayment(paymentId);
+    await creditNoteUsageService.deleteByPayment(paymentId);
+
+    const creditNoteIds = new Set(usages.map(usage => usage.credit_note).filter(Boolean));
+    for (const creditNoteId of creditNoteIds) {
+      await vendorCreditNoteService.reactivateIfAvailable(creditNoteId);
+    }
+  }
+
   private async getVendorName(vendorId: string): Promise<string> {
     try {
       const vendor = await pb.collection('vendors').getOne(vendorId);
@@ -2418,38 +2432,10 @@ export class PaymentService {
       throw new Error('Payment not found');
     }
     
-    // Get credit note usage records to restore balances before deletion
-    try {
-      const creditNoteUsages = await creditNoteUsageService.getByPayment(id);
-      
-      // Restore credit note balances
-      for (const usage of creditNoteUsages) {
-        if (usage.credit_note) {
-          await vendorCreditNoteService.updateBalance(usage.credit_note, usage.used_amount);
-        }
-      }
-      
-      // Delete credit note usage records
-      await creditNoteUsageService.deleteByPayment(id);
-    } catch (error) {
-      console.error('Error deleting credit note usage records:', error);
-      // Continue with payment deletion even if credit note usage deletion fails
-    }
-    
-    // Find and delete the related account transaction
-    try {
-      const accountTransactions = await accountTransactionService.getByAccount(payment.account);
-      const relatedTransaction = accountTransactions.find(
-        transaction => transaction.payment === id && transaction.type === 'debit'
-      );
-      
-      if (relatedTransaction && relatedTransaction.id) {
-        await pb.collection('account_transactions').delete(relatedTransaction.id);
-      }
-    } catch (error) {
-      console.error('Error deleting related account transaction:', error);
-      // Continue with payment deletion even if account transaction deletion fails
-    }
+    // Undo the payment's effects before deleting it. If either step fails, keep the
+    // payment: deleting it anyway would orphan its debit or strand its credit notes.
+    await accountTransactionService.deleteByPayment(id);
+    await this.releaseCreditNotes(id);
     
     // Delete the payment
     await pb.collection('payments').delete(id);
@@ -3985,18 +3971,15 @@ class VendorCreditNoteService {
     return balance;
   }
 
-  async updateBalance(id: string, usedAmount: number): Promise<VendorCreditNote> {
-    // Since we now calculate balance dynamically from usage records,
-    // we just need to update the status based on the new calculated balance
+  /**
+   * Make a used-up credit note spendable again once its balance is restored.
+   * Cancelled and expired credit notes keep their status.
+   */
+  async reactivateIfAvailable(id: string): Promise<void> {
     const creditNote = await this.getById(id);
-    if (!creditNote) throw new Error('Credit note not found');
-
-    // Calculate what the new balance would be after this usage
-    const newBalance = creditNote.balance - usedAmount;
-    
-    // Update status if balance becomes zero or negative
-    const status = newBalance <= 0 ? 'fully_used' : creditNote.status;
-    return this.update(id, { status });
+    if (creditNote?.status === 'fully_used' && creditNote.balance > 0) {
+      await this.update(id, { status: 'active' });
+    }
   }
 
   mapRecordToCreditNote(record: RecordModel): VendorCreditNote {

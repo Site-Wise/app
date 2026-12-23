@@ -72,8 +72,10 @@ export function useSiteData<T>(
       if (newSiteId && newSiteId !== oldSiteId) {
         loadData();
       } else if (!newSiteId) {
-        // Clear data when no site selected
+        // Discard any in-flight load, then clear data when no site selected
+        currentLoadId++;
         data.value = null;
+        loading.value = false;
       }
     },
     { immediate: true }
@@ -138,6 +140,7 @@ export function useSitePaginatedData<T>(
   const totalPages = ref(1);
   const totalItems = ref(0);
   const perPage = ref(options.perPage || 10);
+  let currentLoadId = 0;
 
   const loadData = async () => {
     const currentSiteId = siteStore.currentSiteId;
@@ -151,16 +154,23 @@ export function useSitePaginatedData<T>(
     loading.value = true;
     error.value = null;
 
+    // Race guard: only the latest load may update state
+    const loadId = ++currentLoadId;
+
     try {
       const result = await loadDataFn(currentSiteId, currentPage.value, perPage.value);
+      if (loadId !== currentLoadId) return;
       items.value = result.items;
       totalPages.value = result.totalPages;
       totalItems.value = result.totalItems;
     } catch (err) {
+      if (loadId !== currentLoadId) return;
       error.value = err as Error;
       console.error('Error loading paginated site data:', err);
     } finally {
-      loading.value = false;
+      if (loadId === currentLoadId) {
+        loading.value = false;
+      }
     }
   };
 
@@ -169,11 +179,17 @@ export function useSitePaginatedData<T>(
     () => siteStore.currentSiteId,
     (newSiteId, oldSiteId) => {
       if (newSiteId && newSiteId !== oldSiteId) {
-        // Reset to first page when site changes
-        currentPage.value = 1;
-        loadData();
+        // Reset to first page when site changes. Changing the page already
+        // triggers a load, so only load directly when we're on page 1.
+        if (currentPage.value !== 1) {
+          currentPage.value = 1;
+        } else {
+          loadData();
+        }
       } else if (!newSiteId) {
-        // Clear data when no site selected
+        // Discard any in-flight load, then clear data when no site selected
+        currentLoadId++;
+        loading.value = false;
         items.value = [];
         totalPages.value = 1;
         totalItems.value = 0;

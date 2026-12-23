@@ -8,6 +8,7 @@ Server-side hooks that handle business logic for the SiteWise application. Copy 
 pb_hooks/
 ├── utils.js                                    # Shared utility functions
 ├── site-management-hooks.pb.js                 # Site creation & deletion lifecycle
+├── financial-integrity.pb.js                   # Credit note limits & account balances
 ├── create_user.pb.js                           # Turnstile verification on signup
 ├── login.pb.js                                 # Turnstile verification on login
 ├── process_invitations_on_acceptance.pb.js     # Grants access on invitation accept
@@ -32,6 +33,7 @@ Utility functions used by other hooks via `require(`${__hooks}/utils.js`)`:
 |---|---|
 | `createDefaultTierSubscription(siteId)` | Creates a free-tier subscription for a new site |
 | `createStandardItems(siteId)` | Seeds the site with standard construction items from `items.json` |
+| `createStandardServices(siteId)` | Seeds the site with standard services from `services.json` |
 | `createDefaultAccount(siteId)` | Creates a default Cash account with zero balance |
 | `initializeUsageTracking(siteId, periodStart, periodEnd)` | Creates a `subscription_usage` record with all counters at zero |
 
@@ -46,6 +48,12 @@ Utility functions used by other hooks via `require(`${__hooks}/utils.js`)`:
 **`onRecordAfterDeleteSuccess` on `sites`:**
 - Cleans up all related records: `site_users`, `site_subscriptions`, `subscription_usage`, `site_invitations`
 - Removes site data from: `items`, `vendors`, `incoming_items`, `service_bookings`, `payments`, `accounts`, `services`, `quotations`
+
+### financial-integrity.pb.js — Financial Integrity
+
+- **`credit_note_usage` create/update:** rejects the write if it would spend more than the credit note is worth
+- **`accounts` update:** sets `current_balance` from the ledger, ignoring the value the client sent
+- **`account_transactions` create/update/delete:** refreshes the balance of the affected accounts
 
 ### create_user.pb.js — Signup Verification
 

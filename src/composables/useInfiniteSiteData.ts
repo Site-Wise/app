@@ -58,7 +58,10 @@ export function useInfiniteSiteData<T>(
   // Race guard: only the latest load may mutate state.
   let currentLoadId = 0;
 
-  const hasMore = computed(() => items.value.length < totalItems.value);
+  // Set once the server's last page is loaded, so count drift can't cause endless loads.
+  const reachedEnd = ref(false);
+
+  const hasMore = computed(() => !reachedEnd.value && items.value.length < totalItems.value);
 
   /** Clear all accumulated state without triggering a load. */
   function reset() {
@@ -66,6 +69,7 @@ export function useInfiniteSiteData<T>(
     seenIds = new Set<string>();
     totalItems.value = 0;
     currentPage.value = 0;
+    reachedEnd.value = false;
     error.value = null;
   }
 
@@ -86,11 +90,12 @@ export function useInfiniteSiteData<T>(
     }
   }
 
-  async function loadPageInternal(page: number, isInitial: boolean) {
+  /** Returns true if the page was loaded and applied (not stale or failed). */
+  async function loadPageInternal(page: number, isInitial: boolean): Promise<boolean> {
     const currentSiteId = siteStore.currentSiteId;
     if (!currentSiteId || !pb.authStore.isValid) {
       reset();
-      return;
+      return false;
     }
 
     if (isInitial) {
@@ -106,15 +111,18 @@ export function useInfiniteSiteData<T>(
       const result = await loadPage(currentSiteId, page, perPage);
 
       // Ignore stale loads (site changed / a newer load started).
-      if (loadId !== currentLoadId) return;
+      if (loadId !== currentLoadId) return false;
 
       totalItems.value = result.totalItems;
       mergePage(result.items);
       currentPage.value = page;
+      reachedEnd.value = page * perPage >= result.totalItems;
+      return true;
     } catch (err) {
-      if (loadId !== currentLoadId) return;
+      if (loadId !== currentLoadId) return false;
       error.value = err as Error;
       console.error('Error loading infinite site data:', err);
+      return false;
     } finally {
       if (loadId === currentLoadId) {
         loading.value = false;
@@ -126,7 +134,18 @@ export function useInfiniteSiteData<T>(
   /** Load the next page. No-op while a page is in flight or nothing is left. */
   async function loadMore() {
     if (loadingMore.value || loading.value || !hasMore.value) return;
-    await loadPageInternal(currentPage.value + 1, false);
+    // Derive the page from the rows we hold, not the last page number: after a row is
+    // removed the server's offsets shift, and the next page would skip a row.
+    // Overlapping rows are dropped by the id dedupe.
+    const page = Math.floor(items.value.length / perPage) + 1;
+    const overlaps = items.value.length % perPage !== 0;
+    const loaded = await loadPageInternal(page, false);
+
+    // An overlapping page may add only a row or two, too few to push the scroll
+    // sentinel off screen and trigger the next load, so fetch the next page as well.
+    if (loaded && overlaps && hasMore.value) {
+      await loadPageInternal(page + 1, false);
+    }
   }
 
   /** Reset to page 1 and reload from the top. */

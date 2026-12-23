@@ -18,6 +18,7 @@ external_services/pocketbase/
     ├── utils.js        # Shared utility functions
     ├── site-management-hooks.pb.js
     ├── process_invitations_on_acceptance.pb.js
+    ├── financial-integrity.pb.js
     ├── create_user.pb.js
     ├── login.pb.js
     ├── health.pb.js     # GET /up readiness endpoint

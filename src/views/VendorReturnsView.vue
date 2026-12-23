@@ -667,9 +667,11 @@ const handleComplete = async () => {
 };
 
 const handleRefund = () => {
+  // closeDetailsModal() clears selectedReturn, so keep a reference first
+  const returnToRefund = selectedReturn.value;
   closeDetailsModal();
-  if (selectedReturn.value) {
-    processRefund(selectedReturn.value);
+  if (returnToRefund) {
+    processRefund(returnToRefund);
   }
 };
 
