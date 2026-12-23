@@ -376,14 +376,20 @@ const form = reactive({
   tags: [] as string[]
 });
 
-const getVendorOutstanding = (vendorId: string) => {
-  return VendorService.calculateOutstandingFromData(
-    vendorId,
-    deliveries.value || [],
-    serviceBookings.value || [],
-    payments.value || []
-  );
-};
+// Computed once per data change; each vendor card reads its balance more than once per render.
+const outstandingByVendor = computed(() => new Map(
+  vendors.value.map(vendor => [
+    vendor.id!,
+    VendorService.calculateOutstandingFromData(
+      vendor.id!,
+      deliveries.value,
+      serviceBookings.value,
+      payments.value
+    )
+  ])
+));
+
+const getVendorOutstanding = (vendorId: string) => outstandingByVendor.value.get(vendorId) ?? 0;
 
 const getVendorPaid = (vendorId: string) => {
   return VendorService.calculateTotalPaidFromData(vendorId, payments.value || []);

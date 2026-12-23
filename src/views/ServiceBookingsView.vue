@@ -764,6 +764,7 @@ import {
   ServiceBookingService,
   type ServiceBooking
 } from '../services/pocketbase';
+import { sumAllocationsBy } from '../utils/allocationTotals';
 
 // Extended ServiceBooking with computed payment properties
 interface ServiceBookingWithPaymentStatus extends ServiceBooking {
@@ -804,14 +805,13 @@ const sortAccessor = (row: ServiceBookingWithPaymentStatus, key: string): unknow
 
 // Client-side payment status calculation
 const paymentAllocations = computed(() => paymentAllocationsData.value || []);
+const allocatedByBooking = computed(() => sumAllocationsBy(paymentAllocations.value, 'service_booking'));
 
 // Helper function to calculate payment status based on allocations
 const calculatePaymentStatus = (serviceBooking: ServiceBooking): 'pending' | 'partial' | 'paid' | 'currently_paid_up' => {
   if (!paymentAllocations.value.length) return 'pending';
   
-  const allocatedAmount = paymentAllocations.value
-    .filter(allocation => allocation.service_booking === serviceBooking.id)
-    .reduce((sum, allocation) => sum + allocation.allocated_amount, 0);
+  const allocatedAmount = allocatedByBooking.value.get(serviceBooking.id) ?? 0;
   
   return ServiceBookingService.calculatePaymentStatusFromData(serviceBooking, allocatedAmount);
 };
@@ -822,9 +822,7 @@ const calculateOutstandingAmount = (serviceBooking: ServiceBooking): number => {
     return ServiceBookingService.calculateProgressBasedAmount(serviceBooking);
   }
   
-  const allocatedAmount = paymentAllocations.value
-    .filter(allocation => allocation.service_booking === serviceBooking.id)
-    .reduce((sum, allocation) => sum + allocation.allocated_amount, 0);
+  const allocatedAmount = allocatedByBooking.value.get(serviceBooking.id) ?? 0;
   
   return ServiceBookingService.calculateOutstandingAmountFromData(serviceBooking, allocatedAmount);
 };

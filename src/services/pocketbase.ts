@@ -1,5 +1,6 @@
 import PocketBase, { type RecordModel } from 'pocketbase';
 import { batchCreate, batchUpdate, batchDelete } from './pocketbaseBatch';
+import { sumAllocationsBy } from '../utils/allocationTotals';
 
 // Get PocketBase URL from environment variables with fallback
 const POCKETBASE_URL = import.meta.env.VITE_POCKETBASE_URL || 'http://localhost:8090' || 'http://127.0.0.1:8090';
@@ -1443,14 +1444,14 @@ export class VendorService {
     payments: Payment[]
   ): number {
     const allocations = payments.flatMap(p => p.expand?.payment_allocations || []);
+    const allocatedByDelivery = sumAllocationsBy(allocations, 'delivery');
+    const allocatedByBooking = sumAllocationsBy(allocations, 'service_booking');
 
     // Deliveries: outstanding = total_amount - allocated (clamped at 0).
     const deliveriesOutstanding = deliveries
       .filter(delivery => delivery.vendor === vendorId)
       .reduce((sum, delivery) => {
-        const allocated = allocations
-          .filter(a => a.delivery === delivery.id)
-          .reduce((s, a) => s + a.allocated_amount, 0);
+        const allocated = allocatedByDelivery.get(delivery.id) ?? 0;
         const outstanding = delivery.total_amount - allocated;
         return sum + (outstanding > 0 ? outstanding : 0);
       }, 0);
@@ -1460,9 +1461,7 @@ export class VendorService {
     const serviceBookingsOutstanding = serviceBookings
       .filter(booking => booking.vendor === vendorId)
       .reduce((sum, booking) => {
-        const allocated = allocations
-          .filter(a => a.service_booking === booking.id)
-          .reduce((s, a) => s + a.allocated_amount, 0);
+        const allocated = allocatedByBooking.get(booking.id) ?? 0;
         return sum + ServiceBookingService.calculateOutstandingAmountFromData(booking, allocated);
       }, 0);
 

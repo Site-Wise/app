@@ -463,6 +463,7 @@ import type {
   VendorCreditNote
 } from '../services/pocketbase';
 import { vendorCreditNoteService, ServiceBookingService, creditNoteUsageService } from '../services/pocketbase';
+import { sumAllocationsBy } from '../utils/allocationTotals';
 
 // Props
 interface Props {
@@ -808,20 +809,12 @@ const showDeliverySelection = computed(() => {
   return form.vendor; // Show delivery selection whenever a vendor is selected
 });
 
-// Helper function to calculate actual paid amount from payment allocations
-const calculatePaidAmount = (itemId: string, itemType: 'delivery' | 'service_booking'): number => {
-  return props.payments
-    .filter(payment => payment.expand?.payment_allocations)
-    .flatMap(payment => payment.expand!.payment_allocations)
-    .filter(allocation => {
-      if (itemType === 'delivery') {
-        return allocation?.delivery === itemId;
-      } else {
-        return allocation?.service_booking === itemId;
-      }
-    })
-    .reduce((sum, allocation) => sum + allocation!.allocated_amount, 0);
-};
+// Actual paid amounts come from the allocations carried on each payment
+const allPaymentAllocations = computed(() =>
+  props.payments.flatMap(payment => payment.expand?.payment_allocations || [])
+);
+const paidByDelivery = computed(() => sumAllocationsBy(allPaymentAllocations.value, 'delivery'));
+const paidByBooking = computed(() => sumAllocationsBy(allPaymentAllocations.value, 'service_booking'));
 
 const selectableDeliveries = computed(() => {
   if (!form.vendor) return [];
@@ -839,7 +832,7 @@ const selectableDeliveries = computed(() => {
     return vendorDeliveries
       .filter(delivery => !allocatedDeliveryIds.includes(delivery.id!))
       .map(delivery => {
-        const paidAmount = calculatePaidAmount(delivery.id!, 'delivery');
+        const paidAmount = paidByDelivery.value.get(delivery.id) ?? 0;
         const outstanding = delivery.total_amount - paidAmount;
         return {
           id: delivery.id!,
@@ -854,7 +847,7 @@ const selectableDeliveries = computed(() => {
   }
 
   return vendorDeliveries.map(delivery => {
-    const paidAmount = calculatePaidAmount(delivery.id!, 'delivery');
+    const paidAmount = paidByDelivery.value.get(delivery.id) ?? 0;
     const outstanding = delivery.total_amount - paidAmount;
     return {
       id: delivery.id!,
@@ -884,7 +877,7 @@ const selectableBookings = computed(() => {
     return vendorBookings
       .filter(booking => !allocatedBookingIds.includes(booking.id!))
       .map(booking => {
-        const paidAmount = calculatePaidAmount(booking.id!, 'service_booking');
+        const paidAmount = paidByBooking.value.get(booking.id) ?? 0;
         const outstanding = ServiceBookingService.calculateOutstandingAmountFromData(booking, paidAmount);
         return {
           ...booking,
@@ -897,7 +890,7 @@ const selectableBookings = computed(() => {
   }
 
   return vendorBookings.map(booking => {
-    const paidAmount = calculatePaidAmount(booking.id!, 'service_booking');
+    const paidAmount = paidByBooking.value.get(booking.id) ?? 0;
     const outstanding = ServiceBookingService.calculateOutstandingAmountFromData(booking, paidAmount);
     return {
       ...booking,
