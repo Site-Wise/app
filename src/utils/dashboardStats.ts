@@ -1,5 +1,6 @@
 import { DeliveryPaymentCalculator } from '../services/deliveryUtils';
 import { ServiceBookingService } from '../services/pocketbase';
+import { sumAllocationsBy } from './allocationTotals';
 import type {
   Delivery,
   ServiceBooking,
@@ -77,33 +78,28 @@ export function computeDashboardStats(input: DashboardStatsInput): DashboardStat
   // Paid comes from the payment_allocations pivot, carried on each payment's expand.
   const allocations = payments.flatMap(p => p.expand?.payment_allocations || []);
 
-  // Deliveries: outstanding = total_amount - allocated (clamped at 0).
-  const deliveriesOutstanding = deliveries.reduce(
-    (sum, delivery) =>
-      sum + DeliveryPaymentCalculator.calculateOutstandingAmount(delivery, allocations),
-    0
+  const allocatedByBooking = sumAllocationsBy(allocations, 'service_booking');
+
+  // Outstanding per item, clamped at 0: deliveries owe total_amount − allocated,
+  // service bookings owe their progress-based due − allocated.
+  const deliveryBalances = DeliveryPaymentCalculator.enhanceDeliveriesWithPaymentStatus(
+    deliveries,
+    allocations
+  ).map(delivery => delivery.outstanding);
+  const bookingBalances = serviceBookings.map(booking =>
+    ServiceBookingService.calculateOutstandingAmountFromData(
+      booking,
+      allocatedByBooking.get(booking.id) ?? 0
+    )
   );
 
-  // Service bookings: progress-based due minus what's allocated (clamped at 0).
-  const serviceBookingsOutstanding = serviceBookings.reduce((sum, booking) => {
-    const allocated = allocations
-      .filter(a => a.service_booking === booking.id)
-      .reduce((s, a) => s + a.allocated_amount, 0);
-    return sum + ServiceBookingService.calculateOutstandingAmountFromData(booking, allocated);
-  }, 0);
-
-  const outstandingAmount = deliveriesOutstanding + serviceBookingsOutstanding;
+  const outstandingAmount =
+    deliveryBalances.reduce((sum, balance) => sum + balance, 0) +
+    bookingBalances.reduce((sum, balance) => sum + balance, 0);
 
   const unpaidCount =
-    deliveries.filter(
-      d => DeliveryPaymentCalculator.calculateOutstandingAmount(d, allocations) > 0
-    ).length +
-    serviceBookings.filter(b => {
-      const allocated = allocations
-        .filter(a => a.service_booking === b.id)
-        .reduce((s, a) => s + a.allocated_amount, 0);
-      return ServiceBookingService.calculateOutstandingAmountFromData(b, allocated) > 0;
-    }).length;
+    deliveryBalances.filter(balance => balance > 0).length +
+    bookingBalances.filter(balance => balance > 0).length;
 
   // Advances = max(0, payment.amount - sum(allocated)) per payment.
   let advances = 0;

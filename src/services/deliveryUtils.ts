@@ -1,4 +1,5 @@
 import type { Delivery, PaymentAllocation } from './pocketbase';
+import { sumAllocationsBy } from '../utils/allocationTotals';
 
 export type PaymentStatus = 'pending' | 'partial' | 'paid';
 
@@ -19,6 +20,10 @@ export class DeliveryPaymentCalculator {
       .filter(allocation => allocation.delivery === delivery.id)
       .reduce((sum, allocation) => sum + allocation.allocated_amount, 0);
     
+    return this.statusForAllocated(delivery, allocatedAmount);
+  }
+
+  private static statusForAllocated(delivery: Delivery, allocatedAmount: number): PaymentStatus {
     if (allocatedAmount <= 0) return 'pending';
     if (allocatedAmount >= delivery.total_amount) return 'paid';
     return 'partial';
@@ -60,12 +65,25 @@ export class DeliveryPaymentCalculator {
       return [];
     }
     
-    return deliveries.map(delivery => ({
-      ...delivery,
-      payment_status: this.calculatePaymentStatus(delivery, paymentAllocations),
-      outstanding: this.calculateOutstandingAmount(delivery, paymentAllocations),
-      paid_amount: this.calculatePaidAmount(delivery, paymentAllocations)
-    }));
+    if (!paymentAllocations.length) {
+      return deliveries.map(delivery => ({
+        ...delivery,
+        payment_status: 'pending',
+        outstanding: delivery.total_amount,
+        paid_amount: 0
+      }));
+    }
+
+    const allocatedByDelivery = sumAllocationsBy(paymentAllocations, 'delivery');
+    return deliveries.map(delivery => {
+      const allocatedAmount = allocatedByDelivery.get(delivery.id) ?? 0;
+      return {
+        ...delivery,
+        payment_status: this.statusForAllocated(delivery, allocatedAmount),
+        outstanding: Math.max(0, delivery.total_amount - allocatedAmount),
+        paid_amount: allocatedAmount
+      };
+    });
   }
 
   /**
