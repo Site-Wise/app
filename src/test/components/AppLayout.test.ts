@@ -239,6 +239,18 @@ describe('AppLayout.vue', () => {
     wrapper?.unmount()
   })
 
+  it('only flushes open modals when the URL changes, so Back can close them', async () => {
+    const { resetModalStack } = await import('../../composables/useModalState')
+    const afterEachHook = (mockRouter.afterEach as any).mock.calls.at(-1)[0]
+    vi.mocked(resetModalStack).mockClear()
+
+    afterEachHook({ fullPath: '/items' }, { fullPath: '/items' })
+    expect(resetModalStack).not.toHaveBeenCalled()
+
+    afterEachHook({ fullPath: '/vendors' }, { fullPath: '/items' })
+    expect(resetModalStack).toHaveBeenCalledTimes(1)
+  })
+
   describe('Component Rendering', () => {
     it('should render the basic layout structure', () => {
       // Note: PWAPrompt is now in App.vue, not AppLayout

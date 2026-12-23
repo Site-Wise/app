@@ -40,6 +40,26 @@ afterEach(() => {
   setHistoryIntegrationEnabled(true)
 })
 
+describe('useModalState - one modal handing over to another', () => {
+  it('pushes the second history entry only after the first close has landed', () => {
+    const { openModal, closeModal, isModalOpen } = useModalState()
+    const closeB = vi.fn(() => closeModal('b'))
+    openModal('a')
+    closeModal('a')
+    openModal('b', closeB)
+    expect(pushStateSpy).toHaveBeenCalledTimes(1)
+
+    handlePopState() // our own back() lands
+    expect(isModalOpen('b').value).toBe(true)
+    expect(pushStateSpy).toHaveBeenCalledTimes(2)
+
+    handlePopState() // the user presses Back
+    expect(closeB).toHaveBeenCalledTimes(1)
+    expect(isModalOpen('b').value).toBe(false)
+    expect(backSpy).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('useModalState - openModal', () => {
   it('pushes an entry onto the stack and reflects it in computed state', () => {
     const { openModal, isAnyModalOpen, openModalCount, isModalOpen } = useModalState()
@@ -62,7 +82,16 @@ describe('useModalState - openModal', () => {
 
     expect(pushStateSpy).toHaveBeenCalledTimes(1)
     // State payload carries the modal id so handlePopState can recognise it.
-    expect(pushStateSpy).toHaveBeenCalledWith({ swModal: 'modal-a' }, '')
+    expect(pushStateSpy).toHaveBeenCalledWith(expect.objectContaining({ swModal: 'modal-a' }), '')
+  })
+
+  it("keeps Vue Router's history state so later navigation has a valid URL", () => {
+    window.history.replaceState({ current: '/items', position: 3 }, '')
+    const { openModal } = useModalState()
+
+    openModal('modal-a')
+
+    expect(pushStateSpy).toHaveBeenCalledWith({ current: '/items', position: 3, swModal: 'modal-a' }, '')
   })
 
   it('does not call history.pushState when integration is disabled', () => {

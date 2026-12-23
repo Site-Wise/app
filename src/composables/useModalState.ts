@@ -84,6 +84,22 @@ function canUseHistory(): boolean {
   );
 }
 
+/** Pushes a synthetic history entry for a modal. Returns whether it succeeded. */
+function pushHistoryEntry(modalId: string): boolean {
+  if (!canUseHistory()) return false;
+  try {
+    // A subsequent back press lands here (consumed by handlePopState) instead of
+    // navigating the app away. Keep the current state: Vue Router stores the
+    // entry's URL in it, and without it the next navigation goes to
+    // "<origin>undefined".
+    window.history.pushState({ ...window.history.state, swModal: modalId }, '');
+    return true;
+  } catch {
+    // happy-dom / restricted environments: degrade gracefully to no history.
+    return false;
+  }
+}
+
 export function useModalState() {
   /**
    * Register a modal as open and push it onto the stack.
@@ -92,19 +108,9 @@ export function useModalState() {
    *                provided, the hardware-back path can auto-close this overlay.
    */
   const openModal = (modalId: string, close?: () => void) => {
-    let ownsHistoryEntry = false;
-
-    if (canUseHistory()) {
-      try {
-        // Push a synthetic history entry so a subsequent back press lands here
-        // (consumed by handlePopState) instead of navigating the app away.
-        window.history.pushState({ swModal: modalId }, '');
-        ownsHistoryEntry = true;
-      } catch {
-        // happy-dom / restricted environments: degrade gracefully to no history.
-        ownsHistoryEntry = false;
-      }
-    }
+    // While our own history.back() is still in flight, an entry pushed now would be
+    // skipped over by it. handlePopState() pushes the entry once it has landed.
+    const ownsHistoryEntry = !isProgrammaticClose && pushHistoryEntry(modalId);
 
     modalStack.value.push({ id: modalId, close, ownsHistoryEntry });
   };
@@ -167,7 +173,8 @@ export function useModalState() {
  * Central popstate handler. Installed ONCE by AppLayout.
  *
  * - If `isProgrammaticClose` is set, this popstate is the echo of our own
- *   history.back(): just clear the flag and return (already handled).
+ *   history.back(): clear the flag and push the history entries of any modals
+ *   opened in the meantime.
  * - Otherwise this is a genuine hardware/browser back: pop the TOP entry and run
  *   its close() callback (closing the innermost overlay first, LIFO). We set
  *   `isHandlingPopState` for the duration so the re-entrant closeModal() the
@@ -179,6 +186,11 @@ export function useModalState() {
 export function handlePopState() {
   if (isProgrammaticClose) {
     isProgrammaticClose = false;
+    // Modals opened while the back was in flight (one modal handing over to
+    // another) still need their history entry.
+    for (const entry of modalStack.value) {
+      if (!entry.ownsHistoryEntry) entry.ownsHistoryEntry = pushHistoryEntry(entry.id);
+    }
     return;
   }
 
@@ -215,6 +227,11 @@ export function handlePopState() {
  * entries or a stale scroll-lock. Does not interfere with the navigation itself.
  */
 export function resetModalStack() {
+  // Reset the guards to a clean baseline, even when nothing is open: a close may
+  // still be waiting for its popstate.
+  isHandlingPopState = false;
+  isProgrammaticClose = false;
+
   if (modalStack.value.length === 0) return;
 
   // Count synthetic entries we still own so we can roll them back off history.
@@ -225,8 +242,6 @@ export function resetModalStack() {
   // the EXTRA synthetic modal entries. We intentionally do NOT call history.back
   // here: doing so could fight the in-flight navigation. The synthetic entries
   // become harmless no-op states (their popstate finds an empty stack and is
-  // passed through). Reset the guards to a clean baseline.
+  // passed through).
   void ownedCount;
-  isHandlingPopState = false;
-  isProgrammaticClose = false;
 }
