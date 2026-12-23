@@ -27,6 +27,10 @@ Vue 3 + TypeScript + Vite, PocketBase backend, Tauri desktop, PWA mobile, Tailwi
 - Three roles: `owner`, `supervisor`, `accountant`
 - Permissions checked via `calculatePermissions(userRole)`
 - API rules in PocketBase must match these roles exactly
+- In `pb_schema.json` rules, compare `@collection.site_users` fields with `?=`, never `=`: `=` requires *every* membership in the database to match, which locks everyone out. Always check `site`, `user` and `is_active` together (`pocketbase-schema-rules.test.ts` enforces this)
+
+### Financial Integrity
+- Browser-side balance checks can race. `pb_hooks/financial-integrity.pb.js` enforces credit note limits and derives `accounts.current_balance` from the ledger on the server
 
 ## Key Patterns
 

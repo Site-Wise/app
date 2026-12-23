@@ -1,4 +1,4 @@
-import { watch, type ComputedRef } from 'vue';
+import { computed, watch, type ComputedRef } from 'vue';
 import { pb, getCurrentSiteId } from '../services/pocketbase';
 import { useSubscriptionStore } from '../stores/subscription';
 
@@ -72,7 +72,7 @@ const initializeWatcher = () => {
     const store = getGlobalStore();
     if (newSiteId) {
       try {
-        await store.loadSubscription();
+        await store.loadSubscription(newSiteId);
       } catch (err) {
         console.error('Error loading subscription in watcher:', err);
       }
@@ -158,10 +158,13 @@ export function useSubscription() {
       const siteId = getCurrentSiteId();
       if (!siteId) throw new Error('No site selected');
 
+      const subscription = getGlobalStore().currentSubscription;
+      if (!subscription) throw new Error('No subscription to upgrade');
+
       // Implementation for upgrading subscription
       // This would involve Razorpay integration
       const response = await pb.collection('site_subscriptions').update(
-        getGlobalStore().currentSubscription?.id || '',
+        subscription.id,
         {
           subscription_plan: planId,
           status: 'active'
@@ -295,20 +298,22 @@ export function useSubscription() {
   const store = getGlobalStore();
 
   return {
-    // State from store (direct reactive refs for better performance)  
-    currentSubscription: store.currentSubscription,
-    currentUsage: store.currentUsage,
-    currentPlan: store.currentPlan as any,
-    usageLimits: store.usageLimits as any,
-    isLoading: store.isLoading,
-    error: store.error,
-    
-    // Computed from store (direct reactive refs)
+    // Computed so consumers follow the store: reading a store property here
+    // would copy its value once and keep showing the previous site's data
+    currentSubscription: computed(() => store.currentSubscription),
+    currentUsage: computed(() => store.currentUsage),
+    currentPlan: computed(() => store.currentPlan),
+    usageLimits: computed(() => store.usageLimits),
+    isLoading: computed(() => store.isLoading),
+    error: computed(() => store.error),
+    isSubscriptionActive: computed(() => store.isSubscriptionActive),
+    isSubscriptionCancelled: computed(() => store.isSubscriptionCancelled),
+    canReactivateSubscription: computed(() => store.canReactivateSubscription),
+    subscriptionStatus: computed(() => store.subscriptionStatus),
+
+    // FIXME: this is a plain boolean, so views reading isReadOnly.value get undefined and
+    // never enter read-only mode. Making it a ref would start enforcing that in every view.
     isReadOnly: store.isReadOnly as unknown as ComputedRef<boolean>,
-    isSubscriptionActive: store.isSubscriptionActive as unknown as ComputedRef<boolean>,
-    isSubscriptionCancelled: store.isSubscriptionCancelled,
-    canReactivateSubscription: store.canReactivateSubscription,
-    subscriptionStatus: store.subscriptionStatus,
     
     // Methods
     loadSubscription,

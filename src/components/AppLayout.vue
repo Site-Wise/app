@@ -608,8 +608,10 @@ const onPopState = () => handlePopState();
 
 // A guard redirect mid-modal must not leave orphaned overlays/history entries
 // or a stale scroll-lock — flush the modal stack on every route change.
-const stopAfterEach = router.afterEach(() => {
-  resetModalStack();
+// afterEach also runs when BACK pops a modal's history entry (same URL), and it
+// runs before onPopState: flushing then would leave no overlay for it to close.
+const stopAfterEach = router.afterEach((to, from) => {
+  if (to.fullPath !== from.fullPath) resetModalStack();
 });
 
 onMounted(() => {

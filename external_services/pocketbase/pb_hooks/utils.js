@@ -1,8 +1,6 @@
 // pb_hooks/utils.js
 module.exports = {
   createDefaultTierSubscription: (siteId) => {
-    $app.logger().error('Was trying to create the subscriptioN!')
-
     try {
       // Get default plan (fallback to Free plan if no default is set)
       let defaultPlan
@@ -17,7 +15,7 @@ module.exports = {
         try {
           defaultPlan = $app.findFirstRecordByFilter(
             'subscription_plans',
-            'name="free" && is_active=true'
+            'name="Free" && is_active=true'
           )
         } catch (e2) {
           $app.logger().error('No default or free plan found')
@@ -50,7 +48,7 @@ module.exports = {
       $app.logger().info(`Created ${defaultPlan.get('name')} subscription for site ${siteId}`)
 
       // Initialize usage tracking for the new subscription
-      initializeUsageTracking(siteId, now, periodEnd)
+      module.exports.initializeUsageTracking(siteId, now, periodEnd)
     } catch (err) {
       $app.logger().error(`Error creating subscription for site ${siteId}: ${err.message}`)
       // Don't throw - we don't want to fail site creation due to subscription issues
@@ -58,9 +56,8 @@ module.exports = {
   },
 
   createStandardItems: (siteId) => {
-    const standardItems = require("./items.json")
-
     try {
+      const standardItems = require(`${__hooks}/items.json`)
       const itemsCollection = $app.findCollectionByNameOrId('items')
 
       standardItems.forEach(itemData => {
@@ -78,6 +75,26 @@ module.exports = {
     } catch (err) {
       $app.logger().error(`Error creating standard items for site ${siteId}:`, err)
       // Don't throw - we don't want to fail site creation due to item creation issues
+    }
+  },
+
+  createStandardServices: (siteId) => {
+    try {
+      const standardServices = require(`${__hooks}/services.json`)
+      const servicesCollection = $app.findCollectionByNameOrId('services')
+
+      standardServices.forEach(serviceData => {
+        const service = new Record(servicesCollection)
+        Object.keys(serviceData).forEach(key => service.set(key, serviceData[key]))
+        service.set('site', siteId)
+
+        $app.save(service)
+      })
+
+      $app.logger().info(`Created ${standardServices.length} standard services for site ${siteId}`)
+    } catch (err) {
+      $app.logger().error(`Error creating standard services for site ${siteId}: ${err}`)
+      // Don't throw - we don't want to fail site creation due to service creation issues
     }
   },
 
@@ -100,6 +117,49 @@ module.exports = {
       $app.logger().error(`Error creating default account for site ${siteId}:`, err)
       // Don't throw - we don't want to fail site creation due to account creation issues
     }
+  },
+
+  /**
+   * Throw if saving this credit_note_usage record would spend more than its
+   * credit note is worth. Must run in the same transaction as the save.
+   */
+  assertCreditAvailable: (app, usage) => {
+    const creditNoteId = usage.getString('credit_note')
+    if (!creditNoteId) return
+
+    const creditNote = app.findRecordById('vendor_credit_notes', creditNoteId)
+    const used = new DynamicModel({ total: -0 })
+    app.db()
+      .newQuery('SELECT COALESCE(SUM(used_amount), 0) AS total FROM credit_note_usage WHERE credit_note = {:creditNote} AND id != {:id}')
+      .bind({ creditNote: creditNoteId, id: usage.id })
+      .one(used)
+
+    const available = creditNote.getFloat('credit_amount') - used.total
+    // Allow for floating point error of less than one paisa
+    if (usage.getFloat('used_amount') > available + 0.005) {
+      throw new BadRequestError(`Credit note ${creditNote.getString('reference') || creditNoteId.slice(-6)} is not available for this amount.`)
+    }
+  },
+
+  /** Account balance according to its transactions: opening + credits - debits. */
+  calculateAccountBalance: (app, account) => {
+    const ledger = new DynamicModel({ total: -0 })
+    app.db()
+      .newQuery("SELECT COALESCE(SUM(CASE WHEN type = 'credit' THEN amount ELSE -amount END), 0) AS total FROM account_transactions WHERE account = {:account}")
+      .bind({ account: account.id })
+      .one(ledger)
+    return account.getFloat('opening_balance') + ledger.total
+  },
+
+  /** Re-save accounts so the accounts update hook recalculates their balance. */
+  refreshAccountBalances: (app, accountIds) => {
+    new Set(accountIds.filter(Boolean)).forEach((accountId) => {
+      try {
+        app.save(app.findRecordById('accounts', accountId))
+      } catch (err) {
+        app.logger().error(`Error refreshing balance of account ${accountId}: ${err}`)
+      }
+    })
   },
 
   initializeUsageTracking(siteId, periodStart, periodEnd) {
